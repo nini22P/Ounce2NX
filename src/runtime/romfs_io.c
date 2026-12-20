@@ -15,6 +15,10 @@
 #define MAGIC_SFCI 0x49434653u
 #define IPC_BUFFER 0x100
 #define FS_PATH_BUF 0x301 /* FS_MAX_PATH: the path buffer IFileSystem takes */
+/* Horizon KernelError_InvalidCurrentMemory: fsp-srv cannot MapAlias an uncached
+   or GPU-mapped target buffer (e.g. an NVN memory pool) directly. */
+#define RC_INVALID_CURRENT_MEMORY 0xd401u
+#define BOUNCE_BYTES 0x10000u
 
 /* Unusual reads logged, each kind up to this many times. */
 #define ODD_LOGS 8
@@ -317,8 +321,8 @@ void o2n_romfs_io_report(void)
    u32 pad, s64 offset, s64 size) and one receive buffer (map alias,
    non-secure allowed), on the domain object if there is one. It is built in
    the thread's message buffer; the caller has read what it needs from it. */
-uint32_t o2n_romfs_file_read(const O2nRomfsHandle *h, uint64_t off, uint64_t addr, uint64_t size,
-                             uint64_t *got)
+static uint32_t romfs_file_read_raw(const O2nRomfsHandle *h, uint64_t off, uint64_t addr,
+                                    uint64_t size, uint64_t *got)
 {
     uint8_t *m = (uint8_t *)armGetTls();
     bool domain = h->object != 0;
@@ -358,6 +362,29 @@ uint32_t o2n_romfs_file_read(const O2nRomfsHandle *h, uint64_t off, uint64_t add
     return 0;
 }
 
+uint32_t o2n_romfs_file_read(const O2nRomfsHandle *h, uint64_t off, uint64_t addr, uint64_t size,
+                             uint64_t *got)
+{
+    uint32_t rc = romfs_file_read_raw(h, off, addr, size, got);
+    if (rc != RC_INVALID_CURRENT_MEMORY) {
+        return rc;
+    }
+    static uint8_t bounce[BOUNCE_BYTES] __attribute__((aligned(0x1000)));
+    static O2nSpin bounce_lock = O2N_SPIN_INIT;
+    static uint32_t bounce_logged;
+    if (!__atomic_exchange_n(&bounce_logged, 1, __ATOMIC_RELAXED)) {
+        O2N_INFO("romfs: bouncing 0x%x read into uncached/GPU buffer 0x%lx (0x%lx bytes)",
+                 RC_INVALID_CURRENT_MEMORY, (unsigned long)addr, (unsigned long)size);
+    }
+    o2n_spin_lock(&bounce_lock);
+    uint64_t chunk = size > sizeof(bounce) ? sizeof(bounce) : size;
+    rc = romfs_file_read_raw(h, off, (uint64_t)(uintptr_t)bounce, chunk, got);
+    if (rc == 0 && *got > 0) {
+        o2n_memcpy((void *)(uintptr_t)addr, bounce, (size_t)*got);
+    }
+    o2n_spin_unlock(&bounce_lock);
+    return rc;
+}
 /* The request libnx's fsFsOpenFile sends: IFileSystem command 8 with (u32
    mode) and the path in one pointer (X) buffer of FS_MAX_PATH bytes, on the
    SD card's domain object. The new file object's ID into *obj. Built in the
