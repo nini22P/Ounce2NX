@@ -7,7 +7,7 @@ void o2n_layout_add(O2nArenaLayout *l, const char *name, const O2nNsoHeader *hdr
     if (l->count >= O2N_MAX_MODULES) {
         return;
     }
-    uint64_t off = 0;
+    uint64_t off = l->patch_low_size;
     if (l->count) {
         const O2nModuleLayout *p = &l->mod[l->count - 1];
         off = p->offset + p->size;
@@ -17,6 +17,21 @@ void o2n_layout_add(O2nArenaLayout *l, const char *name, const O2nNsoHeader *hdr
     m->hdr = *hdr;
     m->offset = off;
     m->size = o2n_nso_image_size(hdr);
+}
+
+void o2n_layout_reserve_low(O2nArenaLayout *l)
+{
+    if (!l->count || l->patch_low_size) {
+        return;
+    }
+    const O2nModuleLayout *last = &l->mod[l->count - 1];
+    if (last->offset + last->size < O2N_PATCH_BRANCH_REACH) {
+        return;
+    }
+    l->patch_low_size = O2N_PATCH_LOW_SIZE;
+    for (uint32_t m = 0; m < l->count; m++) {
+        l->mod[m].offset += O2N_PATCH_LOW_SIZE;
+    }
 }
 
 void o2n_layout_finish(O2nArenaLayout *l, uint64_t patch_words)

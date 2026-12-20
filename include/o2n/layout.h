@@ -21,9 +21,13 @@ typedef struct {
     uint64_t size;   /* image + BSS, page aligned */
 } O2nModuleLayout;
 
+#define O2N_PATCH_LOW_SIZE 0x100000u     /* 1 MiB low patch area before rtld */
+#define O2N_PATCH_BRANCH_REACH 0x07800000u /* 120 MiB safe margin below ARM64 +/-128 MiB B/BL */
+
 typedef struct {
     O2nModuleLayout mod[O2N_MAX_MODULES];
     uint32_t count;
+    uint64_t patch_low_size;
     uint64_t patch_offset;
     uint64_t patch_size;
     uint64_t total_size;
@@ -31,6 +35,11 @@ typedef struct {
 
 /* Adds a module after the previous ones. */
 void o2n_layout_add(O2nArenaLayout *l, const char *name, const O2nNsoHeader *hdr);
+
+/* Reserves a low patch area before the first module when the modules span at
+ * least O2N_PATCH_BRANCH_REACH, shifting every module offset up by
+ * O2N_PATCH_LOW_SIZE. Call after all modules have been added. */
+void o2n_layout_reserve_low(O2nArenaLayout *l);
 
 /* Places the patch area after the last module, sized for `patch_words`
  * plus slack, and computes the total. */
